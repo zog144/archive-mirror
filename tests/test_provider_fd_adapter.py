@@ -367,3 +367,18 @@ class ApplicationFdTests(TestCase):
             self.send_once()
         self.assertTrue(stored.exists())
         self.assertEqual(stored.stat().st_ino,inode)
+
+    def test_low_level_fd_installer_rejects_root_execution(self):
+        fd=sealed_secret(self.secret)
+        try:
+            with patch("zog.archive_mirror.provider_credentials.os.geteuid",return_value=0):
+                with self.assertRaisesRegex(
+                    provider_credentials.ProviderCredentialError,"nonroot identity",
+                ):
+                    provider_credentials.install_verified_fd(
+                        self.scope,self.auth,self.request,self.metadata,fd,
+                        enabled=True,
+                    )
+        finally:
+            os.close(fd)
+        self.assertFalse((self.root/"provider-credentials").exists())
