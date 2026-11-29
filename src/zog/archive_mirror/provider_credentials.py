@@ -255,6 +255,8 @@ def install_verified_fd(
     """
     if enabled is not True:
         _deny("archive provider FD installation disabled")
+    if os.geteuid() <= 0 or os.getegid() <= 0:
+        _deny("archive provider FD requires application-owned nonroot identity")
     from .provider_fd_adapter import validate_sealed_memfd, validate_delivery_metadata
     moment=time.time() if now is None else float(now)
     validate_delivery_metadata(
