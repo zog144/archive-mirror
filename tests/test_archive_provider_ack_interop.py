@@ -218,3 +218,26 @@ def test_59_signer_pin_is_checked_but_custody_is_external(synthetic):
         serialization.Encoding.Raw,serialization.PublicFormat.Raw)
     with pytest.raises(host.ArchiveIpcHold):
         _verify(host,signed,args["policy"],args["original_transfer"],wrong)
+
+@pytest.mark.xfail(strict=True,reason="root-control #59 retags original installed delivery as current approved revision")
+def test_59_installed_history_survives_newer_current_approved_authority(synthetic):
+    witness,host,fd,args,put,pubkey=synthetic
+    # Same original signed delivery, bytes and installed metadata, but a new
+    # current signed approval revision. A re-observation must not pretend
+    # the original delivery or its application record were created at rev 2.
+    original=copy.deepcopy(args["original_transfer"])
+    current={**args["policy"],"authority_revision":2}
+    auth={**args["authorization"],"revision":2,"status":"approved"}
+    owner=copy.deepcopy(args["owner_ledger"])
+    owner["canonical"]["authorization_revision"]=2
+    owner["canonical"]["authorization_status"]="approved"
+    signed=witness.attest_installed(
+        fd,policy=current,selected=args["selected"],
+        original_transfer=original,authorization=auth,
+        verified_delivery=args["verified_delivery"],owner_ledger=owner,
+        nonce=args["nonce"],sequence=3,
+        signing_key=args["signing_key"],independent_pin=args["independent_pin"],
+    )
+    assert signed["request_id"]==original["request_id"]
+    assert _verify(host,signed,current,original,pubkey)[
+        "status"]=="verified-installed-observation-no-redelivery"
