@@ -334,3 +334,36 @@ class ApplicationFdTests(TestCase):
         finally:
             os.close(fd)
         self.assertFalse((self.root/"provider-credentials").exists())
+
+    def test_lost_reply_is_inspect_only_then_signed_revocation(self):
+        # The archive process installed the original FD, but the owner lost
+        # the reply. The app exposes only nonsecret inspection; a second FD
+        # cannot turn uncertain delivery into a second installation.
+        self.send_once()  # discard the local result, as if the ACK was lost
+        observed=provider_credentials.inspect(self.scope)
+        self.assertEqual(observed["status"],"installed")
+        self.assertEqual(observed["delivery_id"],self.delivery["delivery_id"])
+        self.assertNotIn(self.secret.decode(),json.dumps(observed))
+        stored=self.root/"provider-credentials"/(self.policy["scope_id"]+".secret")
+        inode=stored.stat().st_ino
+        with self.assertRaises(appfd.ApplicationFdHold):
+            self.send_once()
+        self.assertEqual(stored.stat().st_ino,inode)
+
+        # A signed revocation is a distinct no-FD operation, after the
+        # protected receiver has durably advanced its deny ledger.
+        envelope,key=ProviderCredentialTests.signed_revocation(self,self.auth)
+        receipt=provider_credentials.apply_signed_revocation(
+            self.scope,envelope,key,expected_issuer=self.auth["issuer"],
+            now=time.time(),
+        )
+        self.assertEqual(receipt["status"],"revoked")
+        self.assertNotIn(self.secret.decode(),json.dumps(receipt))
+        self.assertEqual(
+            provider_credentials.inspect(self.scope)["reason"],
+            "authorization-revoked",
+        )
+        with self.assertRaises(appfd.ApplicationFdHold):
+            self.send_once()
+        self.assertTrue(stored.exists())
+        self.assertEqual(stored.stat().st_ino,inode)
