@@ -38,25 +38,25 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: zog144/host-install
-          ref: 15225dc94c6302856bea7eedebf81dace17d7cb4
+          ref: 61357a5dac8467516a4acf1a55a52566b80fc292
           path: .ci-host-install
           persist-credentials: false
       - name: Checkout exact root-control attester #59
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: zog144/root-control
-          ref: 354b62380d758207bab29ae77462a7ffd8f4db83
+          ref: 27df4bd36fb903a9a40f00d02c0bdc2897a5630c
           path: .ci-root-control
           persist-credentials: false
       - name: Verify exact selected source pins
         run: |
-          test "$(git -C .ci-host-install rev-parse HEAD)" = 15225dc94c6302856bea7eedebf81dace17d7cb4
-          test "$(git -C .ci-root-control rev-parse HEAD)" = 354b62380d758207bab29ae77462a7ffd8f4db83
+          test "$(git -C .ci-host-install rev-parse HEAD)" = 61357a5dac8467516a4acf1a55a52566b80fc292
+          test "$(git -C .ci-root-control rev-parse HEAD)" = 27df4bd36fb903a9a40f00d02c0bdc2897a5630c
       - name: Install synthetic-only test dependencies
         run: python -m pip install "pytest==9.0.1" "cryptography==46.0.3"
-      - name: Cross-owner signed observations (known #59 defects marked XFAIL)
-        run: python -m pytest -q -rx tests/test_archive_provider_ack_interop.py
+      - name: Cross-owner signed observations (all three #59 histories must PASS)
+        run: python -m pytest -q -ra tests/test_archive_provider_ack_interop.py
 
 # Tests execute with disposable synthetic bytes and an ephemeral signer.
-# XFAIL means original/current binding remains a documented source blocker,
-# NOT acceptance. No real Host, protected key or native receiver is exercised.
+# Three formerly expected-failing histories must now pass for each Python.
+# A source pass is NOT native attester custody or real Host receipt acceptance.

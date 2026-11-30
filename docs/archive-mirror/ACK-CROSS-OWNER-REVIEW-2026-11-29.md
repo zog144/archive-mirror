@@ -74,3 +74,8 @@ the helper's static `LIVE_ACTIVATION=False` does not supply those guards.
 
 **Keep Work blocked.** No production private key was created; tests use only
 synthetic data.
+
+
+## 2026-11-30 successor re-review
+
+Review source pins now selected: host-install `61357a5dac8467516a4acf1a55a52566b80fc292`, root-control `27df4bd36fb903a9a40f00d02c0bdc2897a5630c`, original archive application `aba2fd4986ccbe4b4a7bd943f2d957083d6af0c9`. The independent synthetic test replaces the three strict XFAIL annotations with mandatory positive tests. It captures original evidence before later authority/boot changes, submits original_evidence, current_authorization and owner_ledger to the host verifier, and asserts exact request/delivery retention, private secret/record bytes and inode continuity, and no second memfd creation. This validates the revised source interface, **not** real signed-envelope custody or independent native signer provenance. The earlier #59 BLOCK paragraph describes the predecessor revisions; consult the CI result and issue comment for the successor disposition.

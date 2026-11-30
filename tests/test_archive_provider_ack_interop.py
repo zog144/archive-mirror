@@ -76,7 +76,10 @@ def synthetic(tmp_path, modules):
         )},
         "request_id":guid(), "delivery_id":guid(),
     }
-    auth = {"authorization_id":guid(), "revision":1, "credential_revision":1,
+    auth = {**{key:selected[key] for key in (
+        "host_id","host_fingerprint","installation_id","state_volume_id",
+        "registry_id","credential_id","consumer","purpose",
+    )}, "authorization_id":guid(), "revision":1, "credential_revision":1,
             "status":"approved"}
     plaintext = b"synthetic-original-signed-delivery-bytes"
     delivery = {
@@ -132,11 +135,42 @@ def synthetic(tmp_path, modules):
         os.close(fd)
 
 
-def _verify(host, ack, policy, original, pubkey):
+def _original_evidence(host,args):
+    """Capture only at original synthetic authorization/delivery, before drift."""
+    return host.capture_original_ack_evidence(
+        policy=copy.deepcopy(args["policy"]),
+        transfer=copy.deepcopy(args["original_transfer"]),
+        verified_authorization=copy.deepcopy(args["authorization"]),
+        verified_delivery=copy.deepcopy(args["verified_delivery"]),
+        signed_authorization={"authorization":copy.deepcopy(args["authorization"])},
+        signed_delivery={"delivery":copy.deepcopy(args["verified_delivery"])},
+        verified_at=1,
+    )
+
+
+def _private_snapshot(fd,scope_id):
+    """Read only; prove original secret and record bytes and inode unchanged."""
+    snapshot={}
+    for suffix in (".json",".secret"):
+        filefd=os.open(scope_id+suffix,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd)
+        try:
+            info=os.fstat(filefd)
+            snapshot[suffix]=(info.st_dev,info.st_ino,info.st_mode,
+                              os.pread(filefd,info.st_size,0))
+        finally:
+            os.close(filefd)
+    return snapshot
+
+
+def _verify(host,ack,policy,original,pubkey,*,evidence=None,authority=None,ledger=None):
+    extras={}
+    if evidence is not None:
+        extras={"original_evidence":evidence,
+                "current_authorization":authority,"owner_ledger":ledger}
     return host.verify_native_signed_ack(
         ack,policy=policy,transfer=original,expected_kind=ack["kind"],
         fresh_nonce=ack["fresh_nonce"],minimum_sequence=ack["sequence"],
-        attester_public_key=pubkey,
+        attester_public_key=pubkey,**extras,
     )
 
 
@@ -170,21 +204,33 @@ def test_58_validly_signed_foreign_destination_is_denied(synthetic,field,value):
         _verify(host,forged,args["policy"],args["original_transfer"],pubkey)
 
 
-@pytest.mark.xfail(strict=True,reason="host-install #59 conflates historical and current boot/InvocationID")
-def test_59_installed_ack_after_restart_reuses_original_transfer(synthetic):
+def test_59_installed_ack_after_restart_reuses_original_transfer(synthetic,monkeypatch):
     witness,host,fd,args,put,pubkey=synthetic
+    original=copy.deepcopy(args["original_transfer"])
+    delivery=copy.deepcopy(args["verified_delivery"])
+    evidence=_original_evidence(host,args)
+    store=_private_snapshot(fd,args["selected"]["scope_id"])
     current={**args["policy"],"boot_id":str(uuid.uuid4()),
              "invocation_id":str(uuid.uuid4())}
+    # Historical readback must never allocate, transfer or reinstall a secret FD.
+    monkeypatch.setattr(os,"memfd_create",lambda *a,**k:pytest.fail("second FD forbidden"))
     signed=witness.attest_installed(fd,**{**args,"policy":current})
-    assert signed["request_id"]==args["original_transfer"]["request_id"]
-    assert _verify(host,signed,current,args["original_transfer"],pubkey)[
+    assert signed["request_id"]==original["request_id"]
+    assert signed["delivery_id"]==original["delivery_id"]
+    assert _verify(host,signed,current,original,pubkey,evidence=evidence,
+                   authority=args["authorization"],ledger=args["owner_ledger"])[
         "status"]=="verified-installed-observation-no-redelivery"
+    assert original==args["original_transfer"]
+    assert delivery==args["verified_delivery"]
+    assert _private_snapshot(fd,args["selected"]["scope_id"])==store
 
 
-@pytest.mark.xfail(strict=True,reason="host-install #59 conflates original delivery and current signed revocation")
-def test_59_revoked_ack_current_authority_after_restart(synthetic):
+def test_59_revoked_ack_current_authority_after_restart(synthetic,monkeypatch):
     witness,host,fd,args,put,pubkey=synthetic
-    old=args["original_transfer"]
+    original=copy.deepcopy(args["original_transfer"])
+    delivery=copy.deepcopy(args["verified_delivery"])
+    evidence=_original_evidence(host,args)
+    store=_private_snapshot(fd,args["selected"]["scope_id"])
     current={**args["policy"],"boot_id":str(uuid.uuid4()),
              "invocation_id":str(uuid.uuid4()),"authority_revision":2}
     revocation={**args["authorization"],"status":"revoked","revision":2,
@@ -196,17 +242,23 @@ def test_59_revoked_ack_current_authority_after_restart(synthetic):
     put(".revoked.json",witness._canonical(
         witness._revoked_record(args["selected"],revocation)
     ))
+    monkeypatch.setattr(os,"memfd_create",lambda *a,**k:pytest.fail("second FD forbidden"))
     signed=witness.attest_revoked(
         fd,policy=current,selected=args["selected"],
-        original_transfer=old,signed_revocation_verified=revocation,
+        original_transfer=original,signed_revocation_verified=revocation,
         owner_ledger=ledger,nonce=args["nonce"],sequence=3,
         signing_key=args["signing_key"],independent_pin=args["independent_pin"],
     )
     assert signed["authority_revision"]==2
-    assert old["authority_revision"]==1
-    assert signed["request_id"]==old["request_id"]
-    assert _verify(host,signed,current,old,pubkey)[
+    assert original["authority_revision"]==1
+    assert signed["request_id"]==original["request_id"]
+    assert signed["delivery_id"]==original["delivery_id"]
+    assert _verify(host,signed,current,original,pubkey,evidence=evidence,
+                   authority=revocation,ledger=ledger)[
         "status"]=="verified-revoked-observation-no-redelivery"
+    assert args["original_transfer"]==original
+    assert args["verified_delivery"]==delivery
+    assert _private_snapshot(fd,args["selected"]["scope_id"])==store
 
 
 def test_59_signer_pin_is_checked_but_custody_is_external(synthetic):
@@ -219,25 +271,33 @@ def test_59_signer_pin_is_checked_but_custody_is_external(synthetic):
     with pytest.raises(host.ArchiveIpcHold):
         _verify(host,signed,args["policy"],args["original_transfer"],wrong)
 
-@pytest.mark.xfail(strict=True,reason="root-control #59 retags original installed delivery as current approved revision")
-def test_59_installed_history_survives_newer_current_approved_authority(synthetic):
+def test_59_installed_history_survives_newer_current_approved_authority(synthetic,monkeypatch):
     witness,host,fd,args,put,pubkey=synthetic
-    # Same original signed delivery, bytes and installed metadata, but a new
-    # current signed approval revision. A re-observation must not pretend
-    # the original delivery or its application record were created at rev 2.
     original=copy.deepcopy(args["original_transfer"])
+    delivery=copy.deepcopy(args["verified_delivery"])
+    evidence=_original_evidence(host,args)
+    store=_private_snapshot(fd,args["selected"]["scope_id"])
     current={**args["policy"],"authority_revision":2}
-    auth={**args["authorization"],"revision":2,"status":"approved"}
-    owner=copy.deepcopy(args["owner_ledger"])
-    owner["canonical"]["authorization_revision"]=2
-    owner["canonical"]["authorization_status"]="approved"
+    authorization={**args["authorization"],"revision":2}
+    ledger=copy.deepcopy(args["owner_ledger"])
+    ledger["canonical"]["authorization_revision"]=2
+    monkeypatch.setattr(os,"memfd_create",lambda *a,**k:pytest.fail("second FD forbidden"))
     signed=witness.attest_installed(
         fd,policy=current,selected=args["selected"],
-        original_transfer=original,authorization=auth,
-        verified_delivery=args["verified_delivery"],owner_ledger=owner,
-        nonce=args["nonce"],sequence=3,
-        signing_key=args["signing_key"],independent_pin=args["independent_pin"],
+        original_transfer=original,authorization=authorization,
+        verified_delivery=delivery,owner_ledger=ledger,nonce=args["nonce"],
+        sequence=3,signing_key=args["signing_key"],
+        independent_pin=args["independent_pin"],
     )
+    assert signed["authority_revision"]==2
+    assert original["authority_revision"]==1
+    assert delivery["authorization_revision"]==1
     assert signed["request_id"]==original["request_id"]
-    assert _verify(host,signed,current,original,pubkey)[
+    assert signed["delivery_id"]==original["delivery_id"]
+    assert _verify(host,signed,current,original,pubkey,evidence=evidence,
+                   authority=authorization,ledger=ledger)[
         "status"]=="verified-installed-observation-no-redelivery"
+    assert args["original_transfer"]==original
+    assert args["verified_delivery"]==delivery
+    assert _private_snapshot(fd,args["selected"]["scope_id"])==store
+
