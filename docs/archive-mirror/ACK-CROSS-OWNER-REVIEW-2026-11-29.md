@@ -38,7 +38,7 @@ owner/application locks and starttime/cgroup/STATE checks, durable nonce
 and monotonic sequence are not established on a native Host. Tests do
 not transfer any real credential.
 
-## Review disposition
+## Predecessor disposition (historical, superseded by successor tests)
 
 **#58 scoped PASS:** The host-install verifier compares ACK Host ID, registry
 ID, scope, installation/STATE, credential revision, authority revision,
@@ -49,7 +49,7 @@ matching foreign ACK/transfer pairs. Exact request and delivery UUIDs are
 checked. This is cryptographic identity-binding source acceptance, not
 installed-byte acceptance.
 
-**#59 BLOCK:** The verifier still insists that *every* original historical
+**#59 predecessor BLOCK (resolved in successor source tests):** The verifier still insists that *every* original historical
 transfer field equal the *current* observation policy, including boot ID,
 InvocationID and authority revision. But root-control's attester correctly
 emits an ACK bearing the current observation revision/boot while preserving
@@ -62,7 +62,7 @@ current policy or sending another credential FD is forbidden.
 Tests run the **actual** pinned root attester and host verifier with a private
 disposable 0700 directory, 0600 synthetic files and ephemeral Ed25519 key.
 Matching original/current observations pass; foreign signed identities fail.
-The genuine historical/current interop cases are **strict XFAIL** until
+At these predecessor revisions, historical/current interop cases were **strict XFAIL** until
 host-install versions or separates historical original-transfer validation
 from current-authority/process/ACK validation. An xfail is not success evidence
 for the native operation.
@@ -100,10 +100,16 @@ The native attester also relies on externally proven app/owner locks,
 original verified signed-delivery custody and real inode/STATE provenance;
 the helper's static `LIVE_ACTIVATION=False` does not supply those guards.
 
-**Keep Work blocked.** No production private key was created; tests use only
+**Keep native Work acceptance blocked.** No production private key was created; tests use only
 synthetic data.
 
 
 ## 2026-11-30 successor re-review
 
 Review source pins now selected: host-install `61357a5dac8467516a4acf1a55a52566b80fc292`, root-control `27df4bd36fb903a9a40f00d02c0bdc2897a5630c`, original archive application `aba2fd4986ccbe4b4a7bd943f2d957083d6af0c9`. The independent synthetic test replaces the three strict XFAIL annotations with mandatory positive tests. It captures original evidence before later authority/boot changes, submits original_evidence, current_authorization and owner_ledger to the host verifier, and asserts exact request/delivery retention, private secret/record bytes and inode continuity, and no second memfd creation. This validates the revised source interface, **not** real signed-envelope custody or independent native signer provenance. The earlier #59 BLOCK paragraph describes the predecessor revisions; consult the CI result and issue comment for the successor disposition.
+
+### Final independent gate, November 30, 2026
+
+Pinned host-install `61357a5dac8467516a4acf1a55a52566b80fc292`, root-control `27df4bd36fb903a9a40f00d02c0bdc2897a5630c` and unchanged application adapter `aba2fd4986ccbe4b4a7bd943f2d957083d6af0c9`. Source CI [#46452444770](https://github.com/zog144/archive-mirror/actions/runs/46452444770) **13 passed, zero skipped/xfail on each Python 3.12 and 3.13**. [Public archive suite](https://github.com/zog144/archive-mirror/actions/runs/46452441765) and [FD source gate](https://github.com/zog144/archive-mirror/actions/runs/46452442339) also passed on exact review head `e5d64d9fdecf7d1df7c682db389f80ed24c711ba`.
+
+**Source-disposition PASS for #59 restart/revocation/new-approval history.** No app runtime or archive native Host acceptance is implied; independently provisioned signer/private key custody, protected and actually verified original signed envelope bytes, owner/app locking and process/STATE attestation, durable nonce challenge/sequence highwater, cross-UID actual receipt and reboot evidence remain native HOLD.
