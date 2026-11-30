@@ -301,3 +301,40 @@ def test_59_installed_history_survives_newer_current_approved_authority(syntheti
     assert args["verified_delivery"]==delivery
     assert _private_snapshot(fd,args["selected"]["scope_id"])==store
 
+
+@pytest.mark.parametrize("fault", [
+    "foreign-original-request", "foreign-original-boot",
+    "stale-current-ledger", "foreign-current-authorization",
+    "missing-original-evidence",
+])
+def test_59_rejects_foreign_historical_or_current_authority(synthetic,fault):
+    witness,host,fd,args,put,pubkey=synthetic
+    original=copy.deepcopy(args["original_transfer"])
+    evidence=_original_evidence(host,args)
+    current={**args["policy"],"boot_id":str(uuid.uuid4()),
+             "invocation_id":str(uuid.uuid4()),"authority_revision":2}
+    authorization={**args["authorization"],"revision":2}
+    ledger=copy.deepcopy(args["owner_ledger"])
+    ledger["canonical"]["authorization_revision"]=2
+    signed=witness.attest_installed(
+        fd,policy=current,selected=args["selected"],
+        original_transfer=original,authorization=authorization,
+        verified_delivery=args["verified_delivery"],owner_ledger=ledger,
+        nonce=args["nonce"],sequence=4,
+        signing_key=args["signing_key"],independent_pin=args["independent_pin"],
+    )
+    if fault=="foreign-original-request":
+        original["request_id"]=str(uuid.uuid4())
+    elif fault=="foreign-original-boot":
+        original["boot_id"]=str(uuid.uuid4())
+    elif fault=="stale-current-ledger":
+        ledger["canonical"]["authorization_revision"]=1
+    elif fault=="foreign-current-authorization":
+        authorization["credential_id"]="foreign-credential"
+    else:
+        evidence=None
+    with pytest.raises(host.ArchiveIpcHold):
+        # The ACK itself is correctly signed. It is historical/current
+        # provenance, not signature validity, that must cause the denial.
+        _verify(host,signed,current,original,pubkey,evidence=evidence,
+                authority=authorization,ledger=ledger)

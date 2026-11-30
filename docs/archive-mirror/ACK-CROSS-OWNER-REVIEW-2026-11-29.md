@@ -6,9 +6,37 @@ transfer, signer provisioning or production activation.
 ## Exact selected revisions
 
 - archive-mirror application FD: `aba2fd4986ccbe4b4a7bd943f2d957083d6af0c9`
-- host-install PR #23 ACK verifier #58: `15225dc94c6302856bea7eedebf81dace17d7cb4`
-- root-control PR #31 attester #59: `354b62380d758207bab29ae77462a7ffd8f4db83`
+- host-install PR #23 ACK verifier #59 successor: `61357a5dac8467516a4acf1a55a52566b80fc292`
+- root-control PR #31 attester #59 successor: `27df4bd36fb903a9a40f00d02c0bdc2897a5630c`
 - host-identify original canonical provider approval: `59dbc181f54c6ac29ee5eb1f83b6f322fb73c037`
+
+## Current independent successor disposition (2026-11-30)
+
+**#59 source interoperation PASS on the successor pair.** The previously
+blocking three cases are now mandatory positive regressions on Python 3.12
+and 3.13: signed installed observation after restart; signed revocation
+using current revision 2 against immutable original revision 1; signed
+reattest of the unchanged original private installation after a later
+approval. The suite uses actual pinned host-install and root-control
+modules, captures original evidence before authority/boot changes, passes
+original_evidence/current_authorization/owner_ledger separately, checks
+unchanged original request/delivery/credential record bytes and inodes,
+and rejects second memfd allocation. Foreign historical transfer and stale
+current authority are tested independently. No historical field is
+reconstructed from current state.
+
+The findings below record predecessor problems at
+host-install `15225dc94c6302856bea7eedebf81dace17d7cb4` and
+root-control `354b62380d758207bab29ae77462a7ffd8f4db83` and remain
+as audit history, not the successor disposition.
+
+**Native acceptance remains NO-GO**: original signed envelopes and
+verification-time provenance are modelled by synthetic dictionaries, not
+provided from protected durable custody; dedicated approved archive-only
+attester private-key custody, independent public-key approval, protected
+owner/application locks and starttime/cgroup/STATE checks, durable nonce
+and monotonic sequence are not established on a native Host. Tests do
+not transfer any real credential.
 
 ## Review disposition
 
