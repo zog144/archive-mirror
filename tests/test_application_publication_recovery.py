@@ -13,7 +13,7 @@ from django.test import TestCase
 from zog.host_identify import archive_credentials, credential_delivery
 from zog.archive_mirror import application_publication_recovery as recovery
 from zog.archive_mirror import provider_credentials
-from tests.test_provider_credentials import ProviderCredentialTests
+from tests import test_provider_credentials as existing
 
 
 class OriginalGuard:
@@ -50,13 +50,13 @@ class OriginalGuard:
 
 
 class OriginalApplicationRecoveryTests(TestCase):
-    set_role=ProviderCredentialTests.set_role
-    exchange=ProviderCredentialTests.exchange
-    install=ProviderCredentialTests.install
-    signed_revocation=ProviderCredentialTests.signed_revocation
+    set_role=existing.ProviderCredentialTests.set_role
+    exchange=existing.ProviderCredentialTests.exchange
+    install=existing.ProviderCredentialTests.install
+    signed_revocation=existing.ProviderCredentialTests.signed_revocation
 
     def setUp(self):
-        ProviderCredentialTests.setUp(self)
+        existing.ProviderCredentialTests.setUp(self)
         self.result,self.authorization,self.request,self.delivery=self.install()
         self.signed={"delivery":self.delivery}
         self.directory=self.root/"provider-credentials"
