@@ -221,7 +221,15 @@ def _verify_complete(directory,selected,receipt,request,delivery,secret,
     guard()
     os.fsync(directory)
     guard()
-    return pending is not None
+    if pending is None:
+        return None
+    try:
+        info=os.stat(pending_name,dir_fd=directory,follow_symlinks=False)
+        guard()
+        return (info.st_dev,info.st_ino,info.st_uid,info.st_gid,
+                info.st_mode,info.st_size,info.st_ctime_ns)
+    except OSError:
+        _hold()
 
 
 def verify_original_publication(receipt,request,signed_delivery,guard,*,scope,
@@ -242,11 +250,26 @@ def verify_original_publication(receipt,request,signed_delivery,guard,*,scope,
         outstanding=_verify_complete(
             directory,selected,receipt,request,delivery,secret,receipt_name,
             guard,allow_pending=finalize_exact_pending is True)
-        if outstanding:
-            # Each opened member has already been checked through the guarded
-            # original dir/lock; only the verified original pending inode is
-            # retired. Never replace a credential or construct a receipt.
+        if outstanding is not None:
+            # Bind deletion to the exact already-authenticated pending inode.
+            # Do not adopt an unexpected replacement between readback and
+            # retirement, even if it contains identical JSON bytes.
             pending_name=provider._names(selected)[2]
+            guard()
+            info=os.stat(pending_name,dir_fd=directory,follow_symlinks=False)
+            current=(info.st_dev,info.st_ino,info.st_uid,info.st_gid,
+                     info.st_mode,info.st_size,info.st_ctime_ns)
+            if current!=outstanding:
+                _hold()
+            pending_raw=_member(directory,pending_name,guard,MAX_METADATA)
+            if _json(pending_raw)!={
+                "schema":provider.PENDING_SCHEMA,
+                "scope_id":selected["scope_id"],
+                "credential_id":selected["credential_id"],
+                "credential_revision":selected["credential_revision"],
+                "delivery_id":delivery["delivery_id"],
+            }:
+                _hold()
             guard()
             os.unlink(pending_name,dir_fd=directory)
             os.fsync(directory)
@@ -261,7 +284,7 @@ def verify_original_publication(receipt,request,signed_delivery,guard,*,scope,
                 "request_id":request["request_id"],
                 "delivery_id":delivery["delivery_id"],
                 "receipt_id":receipt["receipt_id"],
-                "pending_recovered":outstanding,
+                "pending_recovered":outstanding is not None,
                 "redelivery_authorized":False,"native_accepted":False}
     except (OSError,ValueError,KeyError,TypeError):
         _hold()
