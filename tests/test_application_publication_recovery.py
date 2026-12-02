@@ -329,3 +329,52 @@ class OriginalApplicationRecoveryTests(TestCase):
         result=json.loads(data)
         self.assertEqual(result["delivery_id"],self.delivery["delivery_id"])
         self.assertNotIn("provider-secret",data.decode("ascii"))
+
+    def test_substituted_pending_inode_between_readback_and_retirement_holds(self):
+        pending={"schema":provider_credentials.PENDING_SCHEMA,
+                 "scope_id":self.result["scope_id"],
+                 "credential_id":self.result["credential_id"],
+                 "credential_revision":self.result["credential_revision"],
+                 "delivery_id":self.delivery["delivery_id"]}
+        self.pending.write_bytes(credential_delivery.canonical(pending))
+        self.pending.chmod(0o600)
+        original=recovery._verify_complete
+        replaced=[False]
+        def substitute(*args,**kwargs):
+            result=original(*args,**kwargs)
+            if result is not None and not replaced[0]:
+                replaced[0]=True
+                self.pending.unlink()
+                self.pending.write_bytes(credential_delivery.canonical(pending))
+                self.pending.chmod(0o600)
+            return result
+        with self.original() as guard:
+            with patch.object(recovery,"_verify_complete",side_effect=substitute):
+                with self.assertRaises(recovery.ApplicationRecoveryHold):
+                    self.recover(guard,finalize_exact_pending=True)
+        self.assertTrue(self.pending.exists())
+        self.assertEqual(self.secret.read_bytes(),b"provider-secret")
+
+    def test_lost_fsync_after_pending_unlink_is_inspect_only_on_retry(self):
+        pending={"schema":provider_credentials.PENDING_SCHEMA,
+                 "scope_id":self.result["scope_id"],
+                 "credential_id":self.result["credential_id"],
+                 "credential_revision":self.result["credential_revision"],
+                 "delivery_id":self.delivery["delivery_id"]}
+        self.pending.write_bytes(credential_delivery.canonical(pending))
+        self.pending.chmod(0o600)
+        before=self.snapshot()
+        real_fsync=os.fsync
+        with self.original() as guard:
+            def lost(fd):
+                if fd==guard.app_directory_fd and not self.pending.exists():
+                    raise OSError("lost reply after pending unlink")
+                return real_fsync(fd)
+            with patch.object(recovery.os,"fsync",side_effect=lost):
+                with self.assertRaises(recovery.ApplicationRecoveryHold):
+                    self.recover(guard,finalize_exact_pending=True)
+            self.assertFalse(self.pending.exists())
+            resumed=self.recover(guard,finalize_exact_pending=True)
+        self.assertFalse(resumed["pending_recovered"])
+        self.assertFalse(resumed["redelivery_authorized"])
+        self.assertEqual(self.snapshot(),before)
