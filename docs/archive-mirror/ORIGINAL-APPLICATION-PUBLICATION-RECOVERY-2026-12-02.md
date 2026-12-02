@@ -81,6 +81,28 @@ binding and revision, and retains all credential and archive bytes,
 catalogue, pins and reviewed source sets. It does not create a tombstone
 or let the app verify its own signing authority.
 
+## Required original writer-lock alignment
+
+An original app-lock descriptor is meaningful only when the actual
+application credential writers observe the **same** lock. Current
+archive-mirror `provider_credentials.install_verified_fd` and
+`apply_signed_revocation` use `store.named_lock("provider-credential",
+scope_id)` for their own serialization. That lock is **not automatically
+the app lock selected in host-install `StateLockCustody`**. The callback
+does not silently acquire a different lock or assume two lock names are
+equivalent. Host-install/root-control and archive-mirror must select and
+review an original writer lock protocol, prove the original app writer has
+stopped or shares that held lock, and test concurrent install/revoke against
+the original witness before any native call may be accepted. The
+descriptor identity pin alone is not proof of writer cooperation.
+
+Recovery rechecks the original pending inode immediately before removal,
+in addition to original JSON, secret, metadata, receipt and repeated
+guarded readback. It refuses an intervening inode substitution, including
+replacement with identical contents. An interrupted fsync after removal is
+resolved by **inspection only**; the original secret/metadata/receipt are
+never rewritten.
+
 ## Installer integration and remaining holds
 
 Host-install's `archive_terminal_recovery.recover()` already loads the
