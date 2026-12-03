@@ -167,7 +167,14 @@ def _reject_unrecognized_publication(directory,selected,receipt_name,guard):
     for name in names:
         if (name.startswith(stem+".") or name.startswith("."+stem+".")
                 or name.startswith("."+receipt_name+".")):
-            if name not in permitted:
+            # Earlier immutable delivery receipts may coexist after a
+            # chained revision renewal. They cannot authorize THIS delivery,
+            # but are not unidentified partial publication successors.
+            prior_receipt=(re.fullmatch(
+                re.escape(stem)+r"\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.receipt\.json",
+                name,
+            ) is not None)
+            if name not in permitted and not prior_receipt:
                 _hold()
     guard()
 
@@ -185,6 +192,8 @@ def _original_record(selected,delivery,record):
 def _verify_complete(directory,selected,receipt,request,delivery,secret,
                      receipt_name,guard,*,allow_pending):
     secret_name,record_name,pending_name,tombstone_name=_members(selected,receipt_name)
+    if receipt_name!=provider.original_receipt_name(selected,delivery["delivery_id"]):
+        _hold()
     _reject_unrecognized_publication(directory,selected,receipt_name,guard)
     tombstone=_absent_or_read(directory,tombstone_name,guard,MAX_METADATA)
     if tombstone is not None:
