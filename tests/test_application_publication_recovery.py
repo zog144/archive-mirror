@@ -25,6 +25,7 @@ class OriginalGuard:
         self.lock_path=app_lock
         self.app_directory_fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         self.lock_fd=os.open(app_lock,os.O_RDWR|os.O_NOFOLLOW)
+        self.app_lock_fd=self.lock_fd
         fcntl.flock(self.lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         self.directory_inode=os.fstat(self.app_directory_fd).st_ino
         self.lock_inode=os.fstat(self.lock_fd).st_ino
@@ -127,6 +128,22 @@ class OriginalApplicationRecoveryTests(TestCase):
         self.assertEqual(self.snapshot(),before)
         self.assertNotIn("provider-secret",json.dumps(result))
         self.assertNotIn(self.delivery["secret"],json.dumps(result))
+
+    def test_recovery_refuses_nonselected_lock_descriptor_even_same_file_name(self):
+        with self.original() as guard:
+            original=guard.app_lock_fd
+            guard.app_lock_fd=guard.app_directory_fd
+            try:
+                with self.assertRaises(recovery.ApplicationRecoveryHold):
+                    self.recover(guard)
+            finally:
+                guard.app_lock_fd=original
+
+    def test_recovery_refuses_missing_held_app_lock_descriptor(self):
+        with self.original() as guard:
+            del guard.app_lock_fd
+            with self.assertRaises(recovery.ApplicationRecoveryHold):
+                self.recover(guard)
 
     def test_disabled_and_unheld_guard_fail_closed(self):
         with self.original() as guard:
