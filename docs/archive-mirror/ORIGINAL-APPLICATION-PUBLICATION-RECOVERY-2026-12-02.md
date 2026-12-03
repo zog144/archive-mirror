@@ -14,8 +14,11 @@ is a disabled-by-default, source-only adapter for host-install's
 `verify_application(receipt, request, signed_delivery, guard)` callback.
 The caller supplies the *independently approved* archive scope, original
 canonical receipt filename and the **actual host-install selected guard**,
-whose `app_directory_fd` and `verify_app_member` are retained under the
-original app lock. A production caller must select this directory from
+whose `app_directory_fd`, `app_lock_fd` and
+`verify_app_member` are retained under the original app lock.
+The callback explicitly checks that `app_lock_fd` is the *same original*
+app-owned `original-application.lock` inode via `verify_app_member`.
+An unrelated lock descriptor, even in the same directory, fails closed. A production caller must select this directory from
 protected STATE/install provenance, not from input JSON or current paths.
 No extra lock is taken here: reacquiring the original app lock could
 deadlock or break root-control's reviewed owner → app → signer lock order.
@@ -46,9 +49,12 @@ members with the original `scope_id` stem:
   `verify_revocation_tombstone` authenticates the selected current
   verified revocation under the held original lock without reading
   the secret
-- original canonical receipt file, **already published at original
-  installation** and matched to the host-install approved receipt SHA256,
-  request and original signed delivery
+- original canonical receipt file `<scope_id>.<delivery_id>.receipt.json`,
+  **atomically published by the actual FD writer** after its original secret
+  and v2 metadata, but before pending cleanup, and matched to the
+  host-install independently approved receipt SHA256, request and signed
+  original delivery. The record is immutable for the original operation:
+  chained renewals use a distinct receipt name and retain earlier receipts
 
 Every present member is opened with `openat`/`O_NOFOLLOW` from the
 selected directory; the original custody guard checks the real descriptor,
@@ -71,9 +77,12 @@ record, different pending delivery, present revoked tombstone, changed
 scope/current role or uncertain app directory and lock identity are HOLD.
 There is deliberately **no** fallback to construct a new receipt
 from the receiving owner's memory, synthesize installed metadata or
-retransfer a second credential FD. An installation where the original
-application never published its receipt must remain blocked until an
-independently reviewed *original-time* receipt publisher exists.
+retransfer a second credential FD. An installation where the original application never published its receipt
+must remain blocked: the new original-time writer does **not** operate
+retroactively on historical records. The original receipt SHA256 and
+verification-time approval must be pinned independently by the receiving
+owner **during the original operation**, not inferred from current app files
+after a lost reply.
 
 The separate `verify_revocation_tombstone` reads only the original
 tombstone under that lock, compares exact current verified authorization
@@ -81,20 +90,41 @@ binding and revision, and retains all credential and archive bytes,
 catalogue, pins and reviewed source sets. It does not create a tombstone
 or let the app verify its own signing authority.
 
-## Required original writer-lock alignment
+## Original shared writer-lock identity
 
-An original app-lock descriptor is meaningful only when the actual
-application credential writers observe the **same** lock. Current
-archive-mirror `provider_credentials.install_verified_fd` and
-`apply_signed_revocation` use `store.named_lock("provider-credential",
-scope_id)` for their own serialization. That lock is **not automatically
-the app lock selected in host-install `StateLockCustody`**. The callback
-does not silently acquire a different lock or assume two lock names are
-equivalent. Host-install/root-control and archive-mirror must select and
-review an original writer lock protocol, prove the original app writer has
-stopped or shares that held lock, and test concurrent install/revoke against
-the original witness before any native call may be accepted. The
-descriptor identity pin alone is not proof of writer cooperation.
+Archive-mirror now creates the stable app-owned
+`<configured-root>/provider-credentials/original-application.lock`
+(0600; single link) **at the first actual writer operation**, and both
+`provider_credentials.install_verified_fd` and
+`provider_credentials.apply_signed_revocation` hold
+`original_application_lock()` on that exact inode for every mutation.
+The legacy in-memory installer also uses this writer lock, but it does
+*not* retroactively mint an original FD receipt. The old
+`store.named_lock("provider-credential",scope_id)` is no longer used by
+these credential writers. Every active credential scope in a given
+application directory serializes on the same lock.
+
+The installer must independently pin that original lock's actual
+(device, inode), UID/GID, mount and selected STATE ancestry at original
+installation; never infer it from the current pathname. The existing
+host-install `StateLockCustody.hold()` retains its original app lock FD
+but **as of host-install PR #62 `50ecf3fe` does not expose it** to the
+archive callback. Host-install must supply `app_guard.app_lock_fd=lock`
+and forward it through the owner journal's `guard.app_lock_fd`, without
+reopening a pathname. The archive callback already refuses a missing or
+foreign descriptor and uses `verify_app_member(app_lock_fd,
+"original-application.lock")` for real mount/inode/ownership checking.
+That host-install interface update and an independent combined fixture
+are required before signing or terminal acceptance.
+
+Source tests exercise actual separate-process **FD renewal** and
+**signed tombstone** writers: both remain blocked while another process
+holds the original file lock, then complete when it releases, without
+overwriting the original receipt. A separate-process recovery readback
+also uses the existing inode. Native proof still requires the original
+pinned lock and all writers and custodian processes to run within the
+reviewed lock order (owner → app → signer), and the signer must never
+acquire the held app lock a second time.
 
 Recovery rechecks the original pending inode immediately before removal,
 in addition to original JSON, secret, metadata, receipt and repeated
@@ -117,8 +147,9 @@ root-control signer observation and commit its exact original terminal
 intent/owner ledger. The application callback result is secret-free and
 sets `native_accepted=False`; it cannot by itself accept a receipt.
 
-The source tests use an application-owned disposable directory, exact
-0600 files and real flock on a synthetic original app lock. Tests exercise
+The source tests use an application-owned disposable directory, genuine
+original-time sealed-FD installation/receipt publication, exact 0600
+members and real flock on the actual writer lock. Tests exercise
 successful readback, exact pending recovery, replay, partial/missing
 publication, original binding substitutions, symlink/hardlink/mode and
 unknown temporary denial, revocation, fsync failure and separate-process
