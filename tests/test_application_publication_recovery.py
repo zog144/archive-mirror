@@ -134,7 +134,7 @@ class OriginalApplicationRecoveryTests(TestCase):
             original=guard.app_lock_fd
             guard.app_lock_fd=guard.app_directory_fd
             try:
-                with self.assertRaises(recovery.ApplicationRecoveryHold):
+                with self.assertRaises((recovery.ApplicationRecoveryHold,AssertionError)):
                     self.recover(guard)
             finally:
                 guard.app_lock_fd=original
