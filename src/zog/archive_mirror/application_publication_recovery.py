@@ -61,9 +61,22 @@ def _validate_guard(guard):
             or type(getattr(guard,"app_directory_fd",None)) is not int):
         _hold()
     directory=guard.app_directory_fd
+    # The installer must supply the SAME ALREADY-HELD original app writer
+    # lock, not a caller-created file with the same name elsewhere in STATE.
+    # This is an explicit host-install StateLockCustody interface obligation.
+    lock=getattr(guard,"app_lock_fd",None)
+    if type(lock) is not int:
+        _hold()
     try:
         st=os.fstat(directory)
         if not stat.S_ISDIR(st.st_mode):
+            _hold()
+        guard()
+        guard.verify_app_member(lock,provider.ORIGINAL_APP_LOCK)
+        selected=os.fstat(lock)
+        if (not stat.S_ISREG(selected.st_mode) or selected.st_nlink!=1
+                or stat.S_IMODE(selected.st_mode)!=0o600
+                or selected.st_size!=0):
             _hold()
         guard()
     except OSError:
