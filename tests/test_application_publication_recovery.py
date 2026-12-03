@@ -3,6 +3,8 @@ import contextlib
 import fcntl
 import json
 import os
+import select
+import signal
 import stat
 import time
 import uuid
@@ -57,28 +59,37 @@ class OriginalApplicationRecoveryTests(TestCase):
 
     def setUp(self):
         existing.ProviderCredentialTests.setUp(self)
-        self.result,self.authorization,self.request,self.delivery=self.install()
+        self.authorization,self.request,self.delivery=self.exchange()
         self.signed={"delivery":self.delivery}
-        self.directory=self.root/"provider-credentials"
-        self.name=self.result["scope_id"]+".receipt.json"
-        self.receipt={
-            "schema":credential_delivery.RECEIPT_SCHEMA,
-            **archive_credentials.provider_binding(self.scope),
-            "credential_revision":self.request["credential_revision"],
-            "authorization_id":self.request["authorization_id"],
-            "authorization_revision":self.request["authorization_revision"],
-            "request_id":self.request["request_id"],
-            "delivery_id":self.delivery["delivery_id"],
-            "receipt_id":str(uuid.uuid4()),
-            "outcome":"installed",
-            "installed_at":self.result["installed_at"],
+        metadata={
+            **{k:v for k,v in self.delivery.items()
+               if k not in ("secret","secret_format")},
+            "schema":"zog-archive-provider-verified-delivery-metadata-v1",
         }
+        fd=os.memfd_create("synthetic-original-app-publication",
+                           os.MFD_ALLOW_SEALING|os.MFD_CLOEXEC)
+        try:
+            os.write(fd,b"provider-secret")
+            fcntl.fcntl(fd,fcntl.F_ADD_SEALS,
+                        fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|
+                        fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
+            self.result=provider_credentials.install_verified_fd(
+                self.scope,self.authorization,self.request,metadata,fd,
+                enabled=True,
+            )
+        finally:
+            os.close(fd)
+        self.directory=self.root/"provider-credentials"
+        self.name=provider_credentials.original_receipt_name(
+            archive_credentials.provider_scope(self.scope),self.delivery["delivery_id"],
+        )
         self.receipt_path=self.directory/self.name
-        self.receipt_path.write_bytes(credential_delivery.canonical(self.receipt))
-        self.receipt_path.chmod(0o600)
-        self.lock=self.directory/"original-application.lock"
-        self.lock.write_bytes(b"")
-        self.lock.chmod(0o600)
+        # The original FD writer, not this test fixture, must produce
+        # the receipt under its selected actual application writer lock.
+        self.receipt=json.loads(self.receipt_path.read_bytes())
+        self.assertEqual(self.receipt["delivery_id"],self.delivery["delivery_id"])
+        self.lock=self.directory/provider_credentials.ORIGINAL_APP_LOCK
+        self.assertTrue(self.lock.is_file())
         self.pending=self.directory/(self.result["scope_id"]+".pending.json")
         self.metadata=self.directory/(self.result["scope_id"]+".json")
         self.secret=self.directory/(self.result["scope_id"]+".secret")
