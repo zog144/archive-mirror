@@ -494,3 +494,88 @@ class OriginalApplicationRecoveryTests(TestCase):
         self.assertTrue(self.tombstone.is_file())
         self.assertEqual(self.secret.read_bytes(),secret_before)
         self.assertEqual(self.receipt_path.read_bytes(),receipt_before)
+
+    def _renewal_inputs_and_fd(self):
+        rotated={**self.scope,"credential_revision":self.scope["credential_revision"]+1}
+        auth,request,delivery=self.exchange(
+            secret=b"renewed-interrupted-writer",scope=rotated,action="renew",
+            previous_delivery_id=self.delivery["delivery_id"])
+        metadata={**{k:v for k,v in delivery.items()
+                    if k not in ("secret","secret_format")},
+                  "schema":"zog-archive-provider-verified-delivery-metadata-v1"}
+        fd=os.memfd_create("synthetic-interrupted-writer",
+                           os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
+        os.write(fd,b"renewed-interrupted-writer")
+        fcntl.fcntl(fd,fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|
+                    fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
+        name=provider_credentials.original_receipt_name(
+            archive_credentials.provider_scope(rotated),delivery["delivery_id"])
+        return rotated,auth,request,delivery,metadata,fd,name
+
+    def test_real_fd_writer_crash_before_receipt_refuses_retrospective_creation(self):
+        scope,auth,request,delivery,metadata,fd,name=self._renewal_inputs_and_fd()
+        previous=(self.receipt_path.stat().st_ino,self.receipt_path.read_bytes())
+        original=provider_credentials._atomic_json
+        def interrupt(directory,member,document):
+            if member==name:
+                raise OSError("simulated loss before original receipt publication")
+            return original(directory,member,document)
+        try:
+            with patch.object(provider_credentials,"_atomic_json",side_effect=interrupt):
+                with self.assertRaises(OSError):
+                    provider_credentials.install_verified_fd(
+                        scope,auth,request,metadata,fd,enabled=True)
+            self.assertFalse((self.directory/name).exists())
+            self.assertTrue(self.pending.exists())
+            self.assertEqual(self.secret.read_bytes(),b"renewed-interrupted-writer")
+            # A second invocation with the very same descriptor remains
+            # denied because the original pending transfer is uncertain.
+            with self.assertRaises(provider_credentials.ProviderCredentialError):
+                provider_credentials.install_verified_fd(
+                    scope,auth,request,metadata,fd,enabled=True)
+            with self.original() as guard:
+                with self.assertRaises(recovery.ApplicationRecoveryHold):
+                    recovery.verify_original_publication(
+                        self.receipt,request,{"delivery":delivery},guard,
+                        scope=scope,receipt_name=name,enabled=True,
+                        finalize_exact_pending=True)
+        finally:os.close(fd)
+        self.assertEqual((self.receipt_path.stat().st_ino,
+                          self.receipt_path.read_bytes()),previous)
+
+    def test_real_fd_writer_crash_after_receipt_reconciles_original_pending(self):
+        scope,auth,request,delivery,metadata,fd,name=self._renewal_inputs_and_fd()
+        previous=(self.receipt_path.stat().st_ino,self.receipt_path.read_bytes())
+        pending_name=self.pending.name
+        unlink=os.unlink
+        def interrupt(member,*args,**kwargs):
+            if member==pending_name:
+                raise OSError("simulated loss after canonical receipt publication")
+            return unlink(member,*args,**kwargs)
+        try:
+            with patch.object(provider_credentials.os,"unlink",side_effect=interrupt):
+                with self.assertRaises(OSError):
+                    provider_credentials.install_verified_fd(
+                        scope,auth,request,metadata,fd,enabled=True)
+        finally:os.close(fd)
+        new_receipt=json.loads((self.directory/name).read_bytes())
+        self.assertEqual(new_receipt["request_id"],request["request_id"])
+        self.assertEqual(new_receipt["delivery_id"],delivery["delivery_id"])
+        self.assertTrue(self.pending.exists())
+        self.assertEqual(self.secret.read_bytes(),b"renewed-interrupted-writer")
+        with self.original() as guard:
+            result=recovery.verify_original_publication(
+                new_receipt,request,{"delivery":delivery},guard,
+                scope=scope,receipt_name=name,enabled=True,
+                finalize_exact_pending=True)
+            again=recovery.verify_original_publication(
+                new_receipt,request,{"delivery":delivery},guard,
+                scope=scope,receipt_name=name,enabled=True,
+                finalize_exact_pending=True)
+        self.assertTrue(result["pending_recovered"])
+        self.assertFalse(again["pending_recovered"])
+        self.assertFalse(result["redelivery_authorized"])
+        self.assertFalse(self.pending.exists())
+        self.assertEqual((self.receipt_path.stat().st_ino,
+                          self.receipt_path.read_bytes()),previous)
