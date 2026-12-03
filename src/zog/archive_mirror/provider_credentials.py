@@ -578,7 +578,7 @@ def apply_signed_revocation(
         "revoked_at":authorization["revoked_at"],
     }
     directory=_private_root()
-    with named_lock("provider-credential",selected["scope_id"]):
+    with original_application_lock(directory):
         previous=_read_json(
             directory,_revocation_name(selected),missing_ok=True,
         )
