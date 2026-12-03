@@ -84,6 +84,7 @@ def original_application_lock(directory):
                 a=os.fstat(fd)
                 b=os.stat(ORIGINAL_APP_LOCK,dir_fd=dfd,follow_symlinks=False)
                 if (not stat.S_ISREG(a.st_mode) or a.st_nlink!=1
+                        or a.st_size!=0
                         or a.st_uid!=os.geteuid()
                         or a.st_gid!=os.getegid()
                         or stat.S_IMODE(a.st_mode)!=0o600
