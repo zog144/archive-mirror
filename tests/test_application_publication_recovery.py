@@ -406,3 +406,91 @@ class OriginalApplicationRecoveryTests(TestCase):
         self.assertFalse(resumed["pending_recovered"])
         self.assertFalse(resumed["redelivery_authorized"])
         self.assertEqual(self.snapshot(),before)
+
+    def _assert_writer_serialized_by_original_lock(self, worker):
+        ready_r,ready_w=os.pipe()
+        done_r,done_w=os.pipe()
+        with self.original() as guard:
+            parent=guard.lock_fd
+            original_lock_identity=(os.fstat(parent).st_dev,os.fstat(parent).st_ino)
+            pid=os.fork()
+            if pid==0:
+                os.close(ready_r)
+                os.close(done_r)
+                # Do not accidentally keep the parent's flock OFD alive.
+                os.close(guard.lock_fd)
+                os.close(guard.app_directory_fd)
+                try:
+                    os.write(ready_w,b"R")
+                    worker()
+                    os.write(done_w,b"S")
+                    os._exit(0)
+                except BaseException:
+                    os.write(done_w,b"E")
+                    os._exit(1)
+            os.close(ready_w)
+            os.close(done_w)
+            try:
+                self.assertEqual(os.read(ready_r,1),b"R")
+                # A different lock inode would let the real writer pass
+                # while the original host installer still holds this one.
+                self.assertEqual(select.select([done_r],[],[],0.25)[0],[])
+                self.assertEqual((os.stat(self.lock).st_dev,os.stat(self.lock).st_ino),
+                                 original_lock_identity)
+            except BaseException:
+                os.kill(pid,signal.SIGKILL)
+                os.waitpid(pid,0)
+                os.close(ready_r)
+                os.close(done_r)
+                raise
+        try:
+            self.assertEqual(select.select([done_r],[],[],6)[0],[done_r])
+            self.assertEqual(os.read(done_r,1),b"S")
+            _,status=os.waitpid(pid,0)
+            self.assertEqual(os.waitstatus_to_exitcode(status),0)
+        finally:
+            os.close(ready_r)
+            os.close(done_r)
+
+    def test_fd_renewal_writer_honors_original_held_application_lock(self):
+        old_bytes=self.receipt_path.read_bytes()
+        old_inode=self.receipt_path.stat().st_ino
+        renewed={**self.scope,"credential_revision":self.scope["credential_revision"]+1}
+        auth,request,delivery=self.exchange(
+            secret=b"synthetic-renewed-original",
+            scope=renewed,action="renew",
+            previous_delivery_id=self.delivery["delivery_id"],
+        )
+        metadata={**{k:v for k,v in delivery.items()
+                    if k not in ("secret","secret_format")},
+                  "schema":"zog-archive-provider-verified-delivery-metadata-v1"}
+        def child():
+            fd=os.memfd_create("test-renewal",os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
+            try:
+                os.write(fd,b"synthetic-renewed-original")
+                fcntl.fcntl(fd,fcntl.F_ADD_SEALS,
+                            fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|
+                            fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
+                provider_credentials.install_verified_fd(
+                    renewed,auth,request,metadata,fd,enabled=True)
+            finally:os.close(fd)
+        self._assert_writer_serialized_by_original_lock(child)
+        second=self.directory/provider_credentials.original_receipt_name(
+            archive_credentials.provider_scope(renewed),delivery["delivery_id"])
+        self.assertTrue(second.is_file())
+        self.assertNotEqual(second,self.receipt_path)
+        self.assertEqual(self.receipt_path.read_bytes(),old_bytes)
+        self.assertEqual(self.receipt_path.stat().st_ino,old_inode)
+        self.assertEqual(self.secret.read_bytes(),b"synthetic-renewed-original")
+
+    def test_revocation_writer_honors_original_held_application_lock(self):
+        envelope,key=self.signed_revocation(self.authorization)
+        secret_before=self.secret.read_bytes()
+        receipt_before=self.receipt_path.read_bytes()
+        self._assert_writer_serialized_by_original_lock(lambda:
+            provider_credentials.apply_signed_revocation(
+                self.scope,envelope,key,expected_issuer=self.authorization["issuer"],
+                now=time.time()))
+        self.assertTrue(self.tombstone.is_file())
+        self.assertEqual(self.secret.read_bytes(),secret_before)
+        self.assertEqual(self.receipt_path.read_bytes(),receipt_before)
