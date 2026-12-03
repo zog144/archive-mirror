@@ -12,20 +12,27 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import fcntl
 import secrets
 import stat
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from zog.host_identify import archive_credentials, credential_delivery
 
 from .config import configuration
 from .lease import lease
-from .store import named_lock, sync_directory
+from .store import sync_directory
 
 INSTALL_SCHEMA = "zog-archive-provider-credential-installation-v2"
 PENDING_SCHEMA = "zog-archive-provider-credential-pending-v2"
 REVOCATION_SCHEMA = "zog-archive-provider-credential-revocation-v1"
+# Exact app-owned lock selected and held by host-install StateLockCustody.
+# Previous historical installations that lacked this lock and receipt are
+# NOT retroactively enrolled by creating a new file.
+ORIGINAL_APP_LOCK = "original-application.lock"
 
 
 class ProviderCredentialError(ValueError):
@@ -57,6 +64,82 @@ def _private_root():
     ):
         _deny("unsafe provider credential directory")
     return path
+
+
+@contextmanager
+def original_application_lock(directory):
+    """Single original app-owned writer lock: FD install, legacy install, revoke.
+
+    The original receiving owner pins this file inode and holds it across
+    the app witness. Writers never acquire the host owner/signer locks.
+    Do not create/adopt a missing lock during retrospective recovery.
+    """
+    dfd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        fd=os.open(ORIGINAL_APP_LOCK,
+                   os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,
+                   0o600,dir_fd=dfd)
+        try:
+            def verify():
+                a=os.fstat(fd)
+                b=os.stat(ORIGINAL_APP_LOCK,dir_fd=dfd,follow_symlinks=False)
+                if (not stat.S_ISREG(a.st_mode) or a.st_nlink!=1
+                        or a.st_uid!=os.geteuid()
+                        or a.st_gid!=os.getegid()
+                        or stat.S_IMODE(a.st_mode)!=0o600
+                        or a.st_dev!=os.fstat(dfd).st_dev
+                        or (a.st_dev,a.st_ino,a.st_uid,a.st_gid,a.st_mode,a.st_nlink)!=
+                           (b.st_dev,b.st_ino,b.st_uid,b.st_gid,b.st_mode,b.st_nlink)):
+                    _deny("original application writer lock changed")
+            verify()
+            fcntl.flock(fd,fcntl.LOCK_EX)
+            verify()
+            yield fd
+            verify()
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+
+
+def original_receipt_name(selected,delivery_id):
+    """Deterministic immutable receipt name for one *original* delivery."""
+    try:
+        if (type(delivery_id) is not str
+                or str(uuid.UUID(delivery_id))!=delivery_id):
+            _deny("invalid original delivery identifier")
+    except (TypeError,AttributeError,ValueError):
+        _deny("invalid original delivery identifier")
+    return selected["scope_id"]+"."+delivery_id+".receipt.json"
+
+
+def _publish_original_receipt(directory,selected,authorization,request,delivery,
+                              installed_at):
+    """Publish a canonical original receipt during the initial FD write only.
+
+    It does not attest installed-byte equality, supply a trusted receipt pin,
+    or retrospectively recover a missing historical publication.
+    """
+    name=original_receipt_name(selected,delivery["delivery_id"])
+    receipt={
+        "schema":credential_delivery.RECEIPT_SCHEMA,
+        **credential_delivery.binding(request),
+        "credential_revision":selected["credential_revision"],
+        "authorization_id":authorization["authorization_id"],
+        "authorization_revision":authorization["revision"],
+        "request_id":request["request_id"],
+        "delivery_id":delivery["delivery_id"],
+        "receipt_id":str(uuid.uuid4()),
+        "outcome":"installed",
+        "installed_at":installed_at,
+    }
+    credential_delivery.validate_receipt(receipt,request,delivery,now=installed_at)
+    if _read_json(directory,name,missing_ok=True) is not None:
+        _deny("original application receipt already exists")
+    _atomic_json(directory,name,receipt)
+    if _read_json(directory,name)!=receipt:
+        _deny("original application receipt readback differs")
+    return name,receipt
 
 
 def _names(selected):
@@ -267,13 +350,13 @@ def install_verified_fd(
         scope,authorization,request_value,delivery_metadata,
         byte_count=byte_count,
         read_chunk=lambda offset,length:os.pread(fd,length,offset),
-        now=moment,allow_redelivery=False,
+        now=moment,allow_redelivery=False,publish_original_receipt=True,
     )
 
 
 def _install_from_source(
     scope,authorization,request_value,delivery,*,byte_count,read_chunk,now,
-    allow_redelivery=True,
+    allow_redelivery=True,publish_original_receipt=False,
 ):
     """One crash/revision/revocation-aware store path for bytes and sealed FD."""
     selected=archive_credentials.provider_scope(scope)
@@ -282,7 +365,7 @@ def _install_from_source(
     directory=_private_root()
     secret_name,record_name,pending_name=_names(selected)
     expected=_installation(selected,authorization,delivery,now=moment)
-    with named_lock("provider-credential",selected["scope_id"]):
+    with original_application_lock(directory):
         _active_role(selected)
         _reject_revoked(directory,selected)
         old=_read_json(directory,record_name,missing_ok=True)
@@ -371,6 +454,13 @@ def _install_from_source(
             except FileNotFoundError:pass
             os.close(dfd)
         _atomic_json(directory,record_name,expected)
+        if publish_original_receipt:
+            # Publish before retiring pending so an interruption is
+            # externally distinguishable and never needs another FD.
+            _publish_original_receipt(
+                directory,selected,authorization,request_value,delivery,
+                expected["installed_at"],
+            )
         dfd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:
             os.unlink(pending_name,dir_fd=dfd)
