@@ -28,6 +28,8 @@ POLICY_SCHEMA = "zog-archive-provider-protected-ipc-policy-v1"
 TRANSFER_SCHEMA = "zog-archive-provider-fd-handoff-v1"
 METADATA_SCHEMA = "zog-archive-provider-verified-delivery-metadata-v1"
 RESULT_SCHEMA = "zog-archive-provider-application-fd-result-v1"
+ORIGINAL_RECEIPT_FRAME_SCHEMA = "zog-archive-original-receipt-publication-v1"
+MAX_ORIGINAL_RECEIPT_FRAME = 16384
 PURPOSE = "archive-mirror-upstream-fetch"
 CONSUMER = "archive-mirror"
 MAX_CONTROL = 4096
@@ -230,6 +232,46 @@ def _decode_exact(raw):
     return value
 
 
+def _send_original_receipt(sock,selected_sender,socket_identity,scope,
+                           receipt_name,receipt,transfer,request,metadata):
+    """Send one canonical app publication on the SAME original SOCK_SEQPACKET.
+
+    This is called only by the real FD writer after durable original receipt
+    publication and before it clears pending, while holding its original lock.
+    No new socket, credential FD, unsigned owner digest or alternate channel.
+    """
+    from .provider_credentials import original_receipt_name
+    selected=archive_credentials.provider_scope(scope)
+    if (type(receipt) is not dict
+            or receipt_name!=original_receipt_name(selected,transfer["delivery_id"])
+            or receipt.get("delivery_id")!=transfer["delivery_id"]
+            or receipt.get("request_id")!=request["request_id"]
+            or receipt.get("credential_revision")!=metadata["credential_revision"]
+            or receipt.get("outcome")!="installed"):
+        _hold()
+    try:
+        # validate_receipt needs original delivery's identifiers and issued/
+        # expiry window, not a secret or authority signature. Original signed
+        # envelope verification and receipt-pin custody belong to the owner.
+        credential_delivery.validate_receipt(
+            receipt,request,metadata,now=receipt["installed_at"])
+        if not isinstance(sock,socket.socket):
+            _hold()
+        st=os.fstat(sock.fileno())
+        if (st.st_dev,st.st_ino)!=socket_identity:
+            _hold()
+        _kernel_sender(sock,selected_sender)
+        frame=_canonical({"schema":ORIGINAL_RECEIPT_FRAME_SCHEMA,"receipt":receipt})
+        if not 0<len(frame)<=MAX_ORIGINAL_RECEIPT_FRAME:
+            _hold()
+        # One send call is one SEQPACKET record. No sendall/retry after
+        # uncertainty, and no ancillary rights in this receipt direction.
+        if sock.send(frame)!=len(frame):
+            _hold()
+    except (OSError,TypeError,KeyError,ValueError):
+        _hold()
+
+
 def receive_verified_fd(
     sock,*,policy,selected_sender,scope,authorization,request,
     delivery_metadata,handoff_state,enabled=False,now=None,
@@ -267,12 +309,19 @@ def receive_verified_fd(
         transfer=_decode_exact(data)
         _validate_transfer(transfer,policy,request,delivery_metadata)
         validate_sealed_memfd(fds[0])
+        st=os.fstat(sock.fileno())
+        original_socket_identity=(st.st_dev,st.st_ino)
         # Reuse existing v2 store, role, revocation, pending and renewal
         # invariants; the sealed FD never becomes an in-memory delivery secret.
         from .provider_credentials import install_verified_fd
+        def original_receipt_callback(receipt_name,receipt):
+            _send_original_receipt(
+                sock,selected_sender,original_socket_identity,scope,
+                receipt_name,receipt,transfer,request,delivery_metadata)
         result=install_verified_fd(
             scope,authorization,request,delivery_metadata,fds[0],
-            now=moment,enabled=True)
+            now=moment,enabled=True,
+            original_receipt_callback=original_receipt_callback)
         if (result.get("status")!="installed"
                 or result.get("scope_id")!=policy["scope_id"]
                 or result.get("delivery_id")!=transfer["delivery_id"]):

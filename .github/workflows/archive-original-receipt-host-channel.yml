@@ -1,0 +1,56 @@
+name: Archive actual original receipt channel to host-install owner
+
+on:
+  pull_request:
+    branches: [unstable, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-original-channel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: zog144/host-install
+          ref: a83bd681846604467bda2e73379c50cf14209a97
+          path: .ci-host-install
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: zog144/host-identify
+          ref: 59dbc181f54c6ac29ee5eb1f83b6f322fb73c037
+          path: .ci-host-identify
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Verify exact owner/identity source pins
+        run: |
+          test "$(git -C .ci-host-install rev-parse HEAD)" = a83bd681846604467bda2e73379c50cf14209a97
+          test "$(git -C .ci-host-identify rev-parse HEAD)" = 59dbc181f54c6ac29ee5eb1f83b6f322fb73c037
+      - name: Install synthetic source-test dependencies
+        run: |
+          python -m pip install "pytest>=8,<10" cryptography requests 'http-message-signatures==2.0.1' 'typing_extensions>=4.12' 'Django>=5.2,<5.3' 'PyJWT>=2.10,<3'
+          python -m compileall -q src/zog/archive_mirror/provider_fd_adapter.py src/zog/archive_mirror/provider_credentials.py integration/tests/test_original_receipt_host_channel.py
+      - name: Real nonroot app, selected root owner, one SCM_RIGHTS, original response
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src:${{ github.workspace }}/.ci-host-identify/src:${{ github.workspace }}/.ci-host-install/src:${{ github.workspace }}/.ci-host-install/tests
+          PYTHONDONTWRITEBYTECODE: "1"
+          DJANGO_SETTINGS_MODULE: tests.settings
+        run: |
+          sudo --preserve-env=PYTHONPATH,PYTHONDONTWRITEBYTECODE,DJANGO_SETTINGS_MODULE "${{ env.pythonLocation }}/bin/python" -B -m pytest -q -rs integration/tests/test_original_receipt_host_channel.py
+
+# Real uid switching, connected AF_UNIX SOCK_SEQPACKET, single synthetic sealed
+# memfd and original owner state. Synthetic original authority/STATE, no native
+# sender service, signer, provider account, key, installed runtime or activation.
