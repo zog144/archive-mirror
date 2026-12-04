@@ -48,6 +48,16 @@ def sender_process(path,payload,data,mode):
                                      array.array("i",fds))])
         finally:
             for fd in fds:os.close(fd)
+        if mode=="sealed":
+            # The ORIGINAL connected peer must remain alive to accept the
+            # real application reply before the app can retire pending.
+            sock.settimeout(8)
+            frame=sock.recv(16385)
+            message=appfd._decode_exact(frame)
+            assert set(message)=={"schema","receipt"}
+            assert message["schema"]==appfd.ORIGINAL_RECEIPT_FRAME_SCHEMA
+            assert message["receipt"]["delivery_id"]==json.loads(payload)["delivery_id"]
+            assert message["receipt"]["outcome"]=="installed"
     finally:
         sock.close()
 
