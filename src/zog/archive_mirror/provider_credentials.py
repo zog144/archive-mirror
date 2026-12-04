@@ -329,7 +329,7 @@ def install_verified(scope,authorization,request_value,delivery,*,now=None):
 
 def install_verified_fd(
     scope,authorization,request_value,delivery_metadata,fd,*,now=None,
-    enabled=False,
+    enabled=False,original_receipt_callback=None,
 ):
     """Application-identity installation from one already-verified sealed FD.
 
@@ -347,17 +347,21 @@ def install_verified_fd(
         scope,authorization,request_value,delivery_metadata,now=moment,
     )
     byte_count=validate_sealed_memfd(fd)
+    if original_receipt_callback is not None and not callable(original_receipt_callback):
+        _deny("original publication callback unavailable")
     return _install_from_source(
         scope,authorization,request_value,delivery_metadata,
         byte_count=byte_count,
         read_chunk=lambda offset,length:os.pread(fd,length,offset),
         now=moment,allow_redelivery=False,publish_original_receipt=True,
+        original_receipt_callback=original_receipt_callback,
     )
 
 
 def _install_from_source(
     scope,authorization,request_value,delivery,*,byte_count,read_chunk,now,
     allow_redelivery=True,publish_original_receipt=False,
+    original_receipt_callback=None,
 ):
     """One crash/revision/revocation-aware store path for bytes and sealed FD."""
     selected=archive_credentials.provider_scope(scope)
@@ -456,12 +460,15 @@ def _install_from_source(
             os.close(dfd)
         _atomic_json(directory,record_name,expected)
         if publish_original_receipt:
-            # Publish before retiring pending so an interruption is
-            # externally distinguishable and never needs another FD.
-            _publish_original_receipt(
+            # Original receipt is fully fsynced/read back BEFORE this one
+            # app-to-owner send. The app lock remains held and pending stays
+            # durable until the sender returns; loss is inspect-only.
+            receipt_name,receipt=_publish_original_receipt(
                 directory,selected,authorization,request_value,delivery,
                 expected["installed_at"],
             )
+            if original_receipt_callback is not None:
+                original_receipt_callback(receipt_name,receipt)
         dfd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:
             os.unlink(pending_name,dir_fd=dfd)
