@@ -162,3 +162,55 @@ application contract.
 
 **Nothing in this source change starts a service, publishes a live receipt,
 uses a real provider credential, or mutates retained archives.**
+
+
+## Actual original-time receipt returned on the delivery socket (2026-12-04)
+
+The real application receiver `provider_fd_adapter.receive_verified_fd` now returns
+the original canonical receipt to host-install's existing
+`OriginalPublicationChannel`. No test-supplied publication hook is used by
+this application entrypoint. It validates the selected app identity, sealed
+credential FD, current original owner handoff fence and kernel `SO_PEERCRED`.
+It captures the original connected AF_UNIX `SOCK_SEQPACKET` socket inode and
+provides a private callback to the actual archive-mirror sealed-FD writer.
+
+While holding the existing original application lock, the writer first
+fsyncs its secret and v2 installation metadata, then atomically writes,
+fsyncs and rereads the immutable original
+`<scope_id>.<delivery_uuid>.receipt.json`. **After durable publication and
+before removing pending**, the callback verifies original request/delivery
+identity, the receipt protocol and the same selected socket/peer; it emits
+one canonical, bounded, secret-free frame whose fields are exactly
+`schema` = `zog-archive-original-receipt-publication-v1` and `receipt` =
+the full canonical original receipt. It uses a single `socket.send` without
+SCM_RIGHTS, new socket or alternate channel. It never transmits secret bytes
+or a callback-selected digest. Only the protected owner computes and retains
+the SHA256 of the receipt it actually received.
+
+Before publication, there is no frame or owner pin. After receipt publication
+but before send, receipt + original pending survive without an owner pin.
+If the frame was sent but pending cleanup was interrupted, the owner may
+retain its original-time pin and inspect/reconcile the exact original app
+publication without another FD. The original owner records a one-shot
+dispatch fence before the only SCM_RIGHTS transfer and refuses creation of
+another original channel or repeat dispatch from an installing owner phase.
+The app never retries a failed/partial send.
+
+A dedicated pinned source test at
+`integration/tests/test_original_receipt_host_channel.py` uses host-install
+`a83bd681846604467bda2e73379c50cf14209a97`, host-identify
+`59dbc181f54c6ac29ee5eb1f83b6f322fb73c037`, a root-owned synthetic
+receiving owner and a real nonroot UID/GID 993 application process. It tests
+actual socket/SCM_RIGHTS exchange and original owner
+`OriginalPublicationChannel.retain` across four boundaries: before receipt
+publication, after receipt publication before frame, after frame before
+pending cleanup, and normal completion. Its canonical ledger and protected
+dispatch fence retain exactly one original request/delivery, and no retry
+creates a second socket, message, original publication or credential FD.
+
+This is **source interoperation**, not a native installed service, native
+authority/STATE, independent signer memory, supervisor isolation or real
+provider. Host-install must update its permanent combined original sender
+test to call the actual application entrypoint instead of the old synthetic
+publisher, then independently approve the resulting receipt-pin transport.
+Historical receipts lacking original-time owner evidence stay on HOLD.
