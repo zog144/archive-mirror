@@ -15,6 +15,11 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import django
+
+# This source test directly imports archive-mirror Django model-backed
+# credential storage; initialize the app registry before module imports.
+django.setup()
 
 from zog.host_identify import archive_credentials as ac, credential_delivery as cd
 from zog.host_install import archive_ack_recovery as journal
