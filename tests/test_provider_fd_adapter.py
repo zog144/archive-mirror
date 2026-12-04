@@ -382,3 +382,109 @@ class ApplicationFdTests(TestCase):
         finally:
             os.close(fd)
         self.assertFalse((self.root/"provider-credentials").exists())
+
+    def _original_socket_publication(self, *, interruption=None):
+        """One real app FD reception; one canonical reply on its original peer."""
+        from contextlib import ExitStack
+        from zog.host_identify import archive_credentials, credential_delivery
+        from zog.archive_mirror import application_publication_recovery as recovery
+        from tests.test_application_publication_recovery import OriginalGuard
+
+        left,right=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+        fd=sealed_secret(self.secret)
+        selected=archive_credentials.provider_scope(self.scope)
+        directory=self.root/"provider-credentials"
+        receipt_name=provider_credentials.original_receipt_name(
+            selected,self.delivery["delivery_id"])
+        receipt_path=directory/receipt_name
+        pending=directory/(selected["scope_id"]+".pending.json")
+        try:
+            left.sendmsg([appfd._canonical(self.transfer())],
+                [(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[fd]))])
+            with ExitStack() as stack:
+                if interruption=="before-publication":
+                    stack.enter_context(patch.object(
+                        provider_credentials,"_publish_original_receipt",
+                        side_effect=OSError("crash before durable receipt")))
+                if interruption=="before-send":
+                    stack.enter_context(patch.object(
+                        socket.socket,"send",side_effect=BrokenPipeError("lost original socket")))
+                if interruption=="after-send":
+                    original_unlink=os.unlink
+                    def interrupted_unlink(path,*args,**kwargs):
+                        if path==pending.name:
+                            raise OSError("loss after receipt frame, before pending cleanup")
+                        return original_unlink(path,*args,**kwargs)
+                    stack.enter_context(patch.object(
+                        provider_credentials.os,"unlink",
+                        side_effect=interrupted_unlink))
+                if interruption:
+                    with self.assertRaises(appfd.ApplicationFdHold):
+                        appfd.receive_verified_fd(
+                            right,policy=self.policy,selected_sender=self.sender,
+                            scope=self.scope,authorization=self.auth,
+                            request=self.request,delivery_metadata=self.metadata,
+                            handoff_state=self.state,enabled=True)
+                else:
+                    result=appfd.receive_verified_fd(
+                        right,policy=self.policy,selected_sender=self.sender,
+                        scope=self.scope,authorization=self.auth,
+                        request=self.request,delivery_metadata=self.metadata,
+                        handoff_state=self.state,enabled=True)
+                    self.assertEqual(result["status"],"installed-unattested")
+            left.setblocking(False)
+            try:
+                raw,anc,flags,_=left.recvmsg(16385,socket.CMSG_SPACE(16))
+            except BlockingIOError:
+                raw=b"";anc=[];flags=0
+            self.assertEqual(anc,[])
+            self.assertFalse(flags&(socket.MSG_TRUNC|socket.MSG_CTRUNC))
+            if interruption in ("before-publication","before-send"):
+                self.assertEqual(raw,b"")
+                self.assertTrue(pending.exists())
+                self.assertEqual(receipt_path.exists(),interruption=="before-send")
+                return
+            self.assertTrue(raw)
+            frame=appfd._decode_exact(raw)
+            self.assertEqual(set(frame),{"schema","receipt"})
+            self.assertEqual(frame["schema"],appfd.ORIGINAL_RECEIPT_FRAME_SCHEMA)
+            receipt=frame["receipt"]
+            self.assertEqual(receipt_path.read_bytes(),credential_delivery.canonical(receipt))
+            self.assertEqual(receipt["request_id"],self.request["request_id"])
+            self.assertEqual(receipt["delivery_id"],self.delivery["delivery_id"])
+            self.assertNotIn(self.secret,raw)
+            receipt_before=(receipt_path.stat().st_ino,receipt_path.read_bytes())
+            secret_path=directory/(selected["scope_id"]+".secret")
+            secret_before=(secret_path.stat().st_ino,secret_path.read_bytes())
+            if interruption=="after-send":
+                self.assertTrue(pending.exists())
+                lock=directory/provider_credentials.ORIGINAL_APP_LOCK
+                guard=OriginalGuard(directory,lock)
+                try:
+                    result=recovery.verify_original_publication(
+                        receipt,self.request,{"delivery":self.delivery},guard,
+                        scope=self.scope,receipt_name=receipt_name,enabled=True,
+                        finalize_exact_pending=True)
+                finally:
+                    guard.close()
+                self.assertTrue(result["pending_recovered"])
+                self.assertFalse(result["redelivery_authorized"])
+            self.assertFalse(pending.exists())
+            self.assertEqual((receipt_path.stat().st_ino,receipt_path.read_bytes()),receipt_before)
+            self.assertEqual((secret_path.stat().st_ino,secret_path.read_bytes()),secret_before)
+            with self.assertRaises(BlockingIOError):
+                left.recvmsg(16385)
+        finally:
+            left.close();right.close();os.close(fd)
+
+    def test_original_receipt_sent_on_same_socket_once(self):
+        self._original_socket_publication()
+
+    def test_original_socket_before_receipt_publication_holds(self):
+        self._original_socket_publication(interruption="before-publication")
+
+    def test_original_socket_after_publication_before_send_holds(self):
+        self._original_socket_publication(interruption="before-send")
+
+    def test_original_socket_after_send_before_pending_cleanup_recovers(self):
+        self._original_socket_publication(interruption="after-send")
